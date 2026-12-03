@@ -25,6 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 STANDARD_RESOLUTION_HEIGHTS = (2160, 1440, 1080, 720, 480, 360, 240, 144)
+MINIMUM_AUDIO_BITRATE_KBPS = 8
 
 
 def sanitize_filename(name: str) -> str:
@@ -101,13 +102,23 @@ def _stream_bitrate_kbps(stream) -> int:
     return max(1, round(bitrate / 1000))
 
 
+def _audio_bitrate_floor_kbps(
+    minimum_audio_bitrate_kbps: int | None,
+) -> int:
+    return (
+        minimum_audio_bitrate_kbps
+        if minimum_audio_bitrate_kbps is not None
+        else MINIMUM_AUDIO_BITRATE_KBPS
+    )
+
+
 def _video_encoding_options(
     video_stream,
     audio_stream,
     max_file_size_mb: float | None,
     minimum_resolution: str,
     minimum_video_bitrate_kbps: int,
-    minimum_audio_bitrate_kbps: int,
+    minimum_audio_bitrate_kbps: int | None,
     progressive: bool = False,
 ) -> dict:
     source_resolution_height = _resolution_height(video_stream.resolution)
@@ -138,7 +149,9 @@ def _video_encoding_options(
         "initial_video_bitrate_kbps": initial_video_bitrate_kbps,
         "initial_audio_bitrate_kbps": initial_audio_bitrate_kbps,
         "minimum_video_bitrate_kbps": minimum_video_bitrate_kbps,
-        "minimum_audio_bitrate_kbps": minimum_audio_bitrate_kbps,
+        "minimum_audio_bitrate_kbps": _audio_bitrate_floor_kbps(
+            minimum_audio_bitrate_kbps
+        ),
     }
 
 
@@ -149,7 +162,7 @@ def download_audio_with_ytdlp(
     bitrate: int = 192,
     final_download_dir: str = None,
     max_file_size_mb: float | None = None,
-    minimum_audio_bitrate_kbps: int = 32,
+    minimum_audio_bitrate_kbps: int | None = 32,
 ):
     """
     Download the best available audio using yt-dlp,
@@ -275,11 +288,17 @@ def download_audio_with_ytdlp(
                 f"({end - start:.2f}s)"
             )
 
-        if minimum_audio_bitrate_kbps <= 0:
+        if (
+            minimum_audio_bitrate_kbps is not None
+            and minimum_audio_bitrate_kbps <= 0
+        ):
             raise ValueError("Minimum audio bitrate must be greater than zero.")
         if max_file_size_mb is not None and max_file_size_mb <= 0:
             raise ValueError("Maximum file size must be greater than zero.")
 
+        minimum_audio_bitrate_kbps = _audio_bitrate_floor_kbps(
+            minimum_audio_bitrate_kbps
+        )
         bitrate_kbps = max(bitrate, minimum_audio_bitrate_kbps)
         while True:
             command = [
@@ -382,7 +401,7 @@ def download_video(
     final_download_dir: str = None,
     minimum_resolution: str = "144p",
     minimum_video_bitrate_kbps: int = 50,
-    minimum_audio_bitrate_kbps: int = 32,
+    minimum_audio_bitrate_kbps: int | None = 32,
 ):
     """
     Download a YouTube video or audio.

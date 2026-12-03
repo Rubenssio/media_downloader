@@ -26,7 +26,11 @@ template. The options are:
   mode also stops at `minimum_bitrate`.
 - `minimum_bitrate`: Minimum video bitrate in kbps for video mode.
 - `minimum_audio_bitrate`: Minimum audio bitrate in kbps, used for the audio
-  track in video mode and for MP3 output in audio mode.
+  track in video mode and for MP3 output in audio mode. Set it to `null` to
+  disable the configured minimum; when a size limit is active, retries can
+  still go down to the encoder's 8 kbps floor. Audio mode downloads the best
+  available source audio but converts it to MP3 at 192 kbps by default, so
+  setting this to `null` does not raise the output bitrate.
 - `reencode_video`: Re-encode the video instead of copying its streams. Video
   trimming requires this to be `true`; it must also be `true` to use
   `max_file_size_mb`.
