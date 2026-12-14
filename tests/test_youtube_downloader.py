@@ -4,10 +4,87 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pytubefix.exceptions import RegexMatchError
+
 from youtube.downloader import (
     _video_encoding_options,
     download_audio_with_ytdlp,
+    download_video,
 )
+
+
+class DownloadVideoFallbackTests(unittest.TestCase):
+    def test_player_parse_error_falls_back_to_ytdlp(self):
+        class BrokenYouTube:
+            title = "test video"
+            length = 10
+            author = "test channel"
+
+            @property
+            def streams(self):
+                raise RegexMatchError(
+                    caller="get_initial_function_name",
+                    pattern="multiple",
+                )
+
+        with tempfile.TemporaryDirectory() as download_dir:
+            output_dir = Path(download_dir) / "output"
+            info = {
+                "duration": 10,
+                "requested_formats": [
+                    {
+                        "height": 720,
+                        "vcodec": "avc1",
+                        "acodec": "none",
+                        "vbr": 1500,
+                    },
+                    {
+                        "vcodec": "none",
+                        "acodec": "mp4a",
+                        "abr": 128,
+                    },
+                ],
+            }
+
+            with (
+                patch(
+                    "youtube.downloader.YouTube",
+                    return_value=BrokenYouTube(),
+                ),
+                patch("youtube.downloader.YoutubeDL") as youtube_dl,
+                patch("youtube.downloader.merge_video_audio") as merge,
+                patch(
+                    "youtube.downloader.move_to_final_location"
+                ) as move_to_final,
+            ):
+                ydl = youtube_dl.return_value.__enter__.return_value
+
+                def download_source(*_args, **_kwargs):
+                    options = youtube_dl.call_args.args[0]
+                    source_path = Path(
+                        options["outtmpl"].replace("%(ext)s", "mkv")
+                    )
+                    source_path.write_bytes(b"source")
+                    return info
+
+                ydl.extract_info.side_effect = download_source
+
+                result = download_video(
+                    video_url="https://youtube.com/watch?v=test",
+                    download_dir=download_dir,
+                    final_download_dir=str(output_dir),
+                )
+
+        self.assertIsNone(result)
+        self.assertEqual(
+            youtube_dl.call_args.args[0]["format"],
+            "bestvideo+bestaudio/best",
+        )
+        self.assertEqual(merge.call_count, 1)
+        self.assertEqual(
+            move_to_final.call_args.args[1],
+            str(output_dir / "test video.mp4"),
+        )
 
 
 class DownloadAudioWithYtDlpTests(unittest.TestCase):

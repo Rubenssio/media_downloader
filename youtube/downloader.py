@@ -3,7 +3,11 @@ import re
 import logging
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from pytubefix import YouTube
+from pytubefix.exceptions import RegexMatchError
 from datetime import timedelta
 from yt_dlp import YoutubeDL
 from media_processing.ffmpeg import (
@@ -12,7 +16,7 @@ from media_processing.ffmpeg import (
 )
 
 
-# TODO: Make video downloading also based on yt-dlp, with fallback between yt-dlp and pytubefix
+# TODO: Make yt-dlp the primary video downloader, with pytubefix as fallback.
 # TODO: Add optional dependency update mechanism for yt-dlp and pytubefix
 
 
@@ -153,6 +157,129 @@ def _video_encoding_options(
             minimum_audio_bitrate_kbps
         ),
     }
+
+
+def _download_video_with_ytdlp(
+    video_url: str,
+    resolution: str,
+    download_dir: str,
+    output_path: str,
+    working_output_path: str,
+    duration: int,
+    reencode: bool,
+    fast_encode: bool,
+    threads: int | None,
+    start_end: tuple | None,
+    max_file_size_mb: float | None,
+    minimum_resolution: str,
+    minimum_video_bitrate_kbps: int,
+    minimum_audio_bitrate_kbps: int | None,
+) -> str:
+    if resolution == "highest":
+        format_selector = "bestvideo+bestaudio/best"
+    else:
+        height = _resolution_height(resolution)
+        format_selector = (
+            f"bestvideo[height={height}][ext=mp4]+bestaudio[ext=m4a]/"
+            f"best[height={height}][ext=mp4]/"
+            "bestvideo+bestaudio/best"
+        )
+
+    with tempfile.TemporaryDirectory(
+        prefix="media-downloader-source-",
+        dir=download_dir,
+    ) as source_dir:
+        ydl_opts = {
+            "format": format_selector,
+            "outtmpl": os.path.join(source_dir, "source.%(ext)s"),
+            "merge_output_format": "mkv",
+        }
+
+        with YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(video_url, download=True)
+
+        source_files = [
+            path
+            for path in Path(source_dir).iterdir()
+            if path.is_file() and path.name.startswith("source.")
+        ]
+        if len(source_files) != 1:
+            raise RuntimeError(
+                "yt-dlp did not produce exactly one source video file."
+            )
+
+        requested_formats = info.get("requested_formats") or []
+        video_format = next(
+            (
+                item
+                for item in requested_formats
+                if item.get("vcodec") != "none"
+            ),
+            info,
+        )
+        audio_format = next(
+            (
+                item
+                for item in requested_formats
+                if item.get("acodec") != "none"
+                and item is not video_format
+            ),
+            None,
+        )
+
+        def make_stream(format_info, bitrate_field, require_resolution):
+            height = format_info.get("height")
+            bitrate_kbps = (
+                format_info.get(bitrate_field)
+                or format_info.get("tbr")
+            )
+            if (require_resolution and height is None) or bitrate_kbps is None:
+                raise RuntimeError(
+                    "yt-dlp returned incomplete stream metadata."
+                )
+            bitrate = round(float(bitrate_kbps) * 1000)
+            if bitrate <= 0:
+                raise RuntimeError(
+                    "yt-dlp returned a non-positive stream bitrate."
+                )
+            return SimpleNamespace(
+                resolution=f"{height}p" if height is not None else None,
+                bitrate=bitrate,
+                abr=f"{bitrate_kbps:g}k",
+            )
+
+        video_stream = make_stream(video_format, "vbr", True)
+        audio_stream = (
+            make_stream(audio_format, "abr", False)
+            if audio_format is not None
+            else None
+        )
+        progressive = audio_stream is None
+
+        merge_video_audio(
+            str(source_files[0]),
+            None,
+            working_output_path,
+            duration,
+            reencode=reencode,
+            fast_encode=fast_encode,
+            threads=threads,
+            start_end=start_end,
+            max_file_size_mb=max_file_size_mb,
+            **_video_encoding_options(
+                video_stream,
+                audio_stream,
+                max_file_size_mb,
+                minimum_resolution,
+                minimum_video_bitrate_kbps,
+                minimum_audio_bitrate_kbps,
+                progressive=progressive,
+            ),
+        )
+
+    move_to_final_location(working_output_path, output_path)
+    logger.info("Video saved to: %s", output_path)
+    return output_path
 
 
 def download_audio_with_ytdlp(
@@ -410,7 +537,7 @@ def download_video(
         Uses yt-dlp and ALWAYS re-encodes to MP3.
 
     Video mode:
-        Currently uses pytubefix.
+        Uses pytubefix, with yt-dlp as a fallback for player parsing errors.
     """
 
     if mode == "audio":
@@ -472,10 +599,35 @@ def download_video(
         safe_title
     )
 
+    try:
+        streams = yt.streams
+    except RegexMatchError:
+        logger.warning(
+            "pytubefix could not parse YouTube's player JavaScript; "
+            "falling back to yt-dlp."
+        )
+        _download_video_with_ytdlp(
+            video_url=video_url,
+            resolution=resolution,
+            download_dir=download_dir,
+            output_path=os.path.join(output_dir, final_filename),
+            working_output_path=os.path.join(download_dir, final_filename),
+            duration=duration,
+            reencode=reencode,
+            fast_encode=fast_encode,
+            threads=threads,
+            start_end=start_end,
+            max_file_size_mb=max_file_size_mb,
+            minimum_resolution=minimum_resolution,
+            minimum_video_bitrate_kbps=minimum_video_bitrate_kbps,
+            minimum_audio_bitrate_kbps=minimum_audio_bitrate_kbps,
+        )
+        return
+
     if resolution == "highest":
 
         video_stream = (
-            yt.streams
+            streams
             .filter(
                 adaptive=True,
                 only_video=True
@@ -486,7 +638,7 @@ def download_video(
         )
 
         audio_stream = (
-            yt.streams
+            streams
             .filter(
                 adaptive=True,
                 only_audio=True
@@ -579,7 +731,7 @@ def download_video(
     else:
 
         video_stream = (
-            yt.streams
+            streams
             .filter(
                 adaptive=True,
                 only_video=True,
@@ -590,7 +742,7 @@ def download_video(
         )
 
         audio_stream = (
-            yt.streams
+            streams
             .filter(
                 adaptive=True,
                 only_audio=True,
@@ -691,7 +843,7 @@ def download_video(
             )
 
             stream = (
-                yt.streams
+                streams
                 .filter(
                     progressive=True,
                     file_extension="mp4",
@@ -708,7 +860,7 @@ def download_video(
                 )
 
                 stream = (
-                    yt.streams
+                    streams
                     .get_highest_resolution()
                 )
 
