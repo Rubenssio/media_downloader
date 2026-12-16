@@ -31,9 +31,9 @@ template. The options are:
   still go down to the encoder's 8 kbps floor. Audio mode downloads the best
   available source audio but converts it to MP3 at 192 kbps by default, so
   setting this to `null` does not raise the output bitrate.
-- `reencode_video`: Re-encode the video instead of copying its streams. Video
-  trimming requires this to be `true`; it must also be `true` to use
-  `max_file_size_mb`.
+- `reencode_video`: Re-encode the video as H.264/AAC for MP4 and QuickTime
+  compatibility instead of copying its original streams. Video trimming
+  requires this to be `true`; it must also be `true` to use `max_file_size_mb`.
 - `fast_encode`: Use FFmpeg's faster, lower-compression encoding preset. Used
   only when re-encoding video.
 - `threads`: Number of CPU threads for video re-encoding, or `null` to use all

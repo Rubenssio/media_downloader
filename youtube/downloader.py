@@ -4,6 +4,7 @@ import logging
 import shutil
 import subprocess
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
 from pytubefix import YouTube
@@ -30,6 +31,30 @@ logger = logging.getLogger(__name__)
 
 STANDARD_RESOLUTION_HEIGHTS = (2160, 1440, 1080, 720, 480, 360, 240, 144)
 MINIMUM_AUDIO_BITRATE_KBPS = 8
+
+
+def _ytdlp_js_runtime_options() -> dict:
+    node_executable = None
+    node_module = find_spec("nodejs_wheel")
+    if node_module is not None and node_module.origin is not None:
+        executable_name = "node.exe" if os.name == "nt" else "node"
+        packaged_node = Path(node_module.origin).parent / "bin" / executable_name
+        if packaged_node.is_file():
+            node_executable = str(packaged_node)
+
+    if node_executable is None:
+        node_executable = shutil.which("node")
+
+    if node_executable is None:
+        return {}
+
+    return {
+        "js_runtimes": {
+            "node": {
+                "path": node_executable,
+            },
+        },
+    }
 
 
 def sanitize_filename(name: str) -> str:
@@ -176,11 +201,18 @@ def _download_video_with_ytdlp(
     minimum_audio_bitrate_kbps: int | None,
 ) -> str:
     if resolution == "highest":
-        format_selector = "bestvideo+bestaudio/best"
+        format_selector = (
+            "bestvideo[protocol^=http]+bestaudio[protocol^=http]/"
+            "best[protocol^=http]/bestvideo+bestaudio/best"
+        )
     else:
         height = _resolution_height(resolution)
         format_selector = (
-            f"bestvideo[height={height}][ext=mp4]+bestaudio[ext=m4a]/"
+            f"bestvideo[height={height}][ext=mp4][protocol^=http]+"
+            "bestaudio[ext=m4a][protocol^=http]/"
+            f"best[height={height}][ext=mp4][protocol^=http]/"
+            f"bestvideo[height={height}][ext=mp4]+"
+            "bestaudio[ext=m4a]/"
             f"best[height={height}][ext=mp4]/"
             "bestvideo+bestaudio/best"
         )
@@ -193,6 +225,7 @@ def _download_video_with_ytdlp(
             "format": format_selector,
             "outtmpl": os.path.join(source_dir, "source.%(ext)s"),
             "merge_output_format": "mkv",
+            **_ytdlp_js_runtime_options(),
         }
 
         with YoutubeDL(ydl_opts) as ydl:
@@ -309,6 +342,7 @@ def download_audio_with_ytdlp(
 
     ydl_opts = {
         "format": "bestaudio/best",
+        **_ytdlp_js_runtime_options(),
 
         # Download original audio first.
         # Conversion is handled manually with ffmpeg afterward.

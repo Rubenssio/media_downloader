@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from pytubefix.exceptions import RegexMatchError
+from yt_dlp import YoutubeDL
 
 from youtube.downloader import (
     _video_encoding_options,
@@ -78,12 +79,63 @@ class DownloadVideoFallbackTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(
             youtube_dl.call_args.args[0]["format"],
-            "bestvideo+bestaudio/best",
+            "bestvideo[protocol^=http]+bestaudio[protocol^=http]/"
+            "best[protocol^=http]/bestvideo+bestaudio/best",
         )
+        node_path = youtube_dl.call_args.args[0]["js_runtimes"]["node"]["path"]
+        self.assertTrue(Path(node_path).is_file())
         self.assertEqual(merge.call_count, 1)
         self.assertEqual(
             move_to_final.call_args.args[1],
             str(output_dir / "test video.mp4"),
+        )
+
+    def test_http_formats_are_selected_before_hls(self):
+        selector = (
+            "bestvideo[protocol^=http]+bestaudio[protocol^=http]/"
+            "best[protocol^=http]/bestvideo+bestaudio/best"
+        )
+        formats = [
+            {
+                "format_id": "616",
+                "protocol": "m3u8_native",
+                "ext": "mp4",
+                "vcodec": "avc1",
+                "acodec": "none",
+            },
+            {
+                "format_id": "137",
+                "protocol": "https",
+                "ext": "mp4",
+                "vcodec": "avc1",
+                "acodec": "none",
+            },
+            {
+                "format_id": "251",
+                "protocol": "https",
+                "ext": "webm",
+                "vcodec": "none",
+                "acodec": "opus",
+            },
+        ]
+
+        with YoutubeDL({"format": selector, "quiet": True}) as ydl:
+            selected = list(
+                ydl.build_format_selector(selector)(
+                    {
+                        "formats": formats,
+                        "incomplete_formats": False,
+                        "has_merged_format": False,
+                    }
+                )
+            )
+
+        self.assertEqual(
+            [
+                item["format_id"]
+                for item in selected[0]["requested_formats"]
+            ],
+            ["137", "251"],
         )
 
 
